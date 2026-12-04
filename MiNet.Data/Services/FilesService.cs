@@ -13,6 +13,14 @@ namespace MiNet.Data.Services
     public class FilesService : IFilesService
     {
         private const long MaxFileSizeBytes = 10 * 1024 * 1024;
+        private readonly string _webRootPath;
+
+        public FilesService(string? webRootPath = null)
+        {
+            _webRootPath = !string.IsNullOrWhiteSpace(webRootPath)
+                ? webRootPath
+                : Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
+        }
 
         // Images rendered inline by the site: keep this list tight so nothing executable
         // (svg with script, html, swf...) can be served from wwwroot.
@@ -21,12 +29,12 @@ namespace MiNet.Data.Services
             ".jpg", ".jpeg", ".png", ".gif", ".webp"
         };
 
-        // Chat attachments and other uploads
+        // Chat attachments and other uploads (exclude executable web formats like .html and .js)
         private static readonly HashSet<string> AllowedAttachmentExtensions = new(StringComparer.OrdinalIgnoreCase)
         {
             ".pdf", ".zip", ".rar", ".7z", ".txt", ".md", ".json", ".csv", ".log",
             ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-            ".cs", ".js", ".ts", ".html", ".css", ".sql", ".py", ".java", ".go", ".rs", ".php", ".rb",
+            ".cs", ".ts", ".css", ".sql", ".py", ".java", ".go", ".rs", ".php", ".rb",
             ".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mp3", ".wav"
         };
 
@@ -34,10 +42,10 @@ namespace MiNet.Data.Services
         {
             string folderPath = imageFileType switch
             {
-                ImageFileType.PostImage => Path.Combine("images", "posts"),
-                ImageFileType.StoryImage => Path.Combine("images", "stories"),
-                ImageFileType.ProfilePicture => Path.Combine("images", "profilePictures"),
-                ImageFileType.CoverImage => Path.Combine("images", "covers"),
+                ImageFileType.PostImage => "images/posts",
+                ImageFileType.StoryImage => "images/stories",
+                ImageFileType.ProfilePicture => "images/profilePictures",
+                ImageFileType.CoverImage => "images/covers",
                 _ => throw new ArgumentException("Invalid file type")
             };
 
@@ -75,22 +83,45 @@ namespace MiNet.Data.Services
                 throw new ArgumentException(errorMessage);
         }
 
-        private static async Task<string> SaveAsync(IFormFile file, string subFolder)
+        private async Task<string> SaveAsync(IFormFile file, string subFolder)
         {
-            string rootPath = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", subFolder);
-            Directory.CreateDirectory(rootPath);
+            if (string.IsNullOrWhiteSpace(subFolder))
+                throw new ArgumentException("Invalid upload folder.");
+
+            var normalizedSubFolder = subFolder.Trim();
+            if (Path.IsPathRooted(normalizedSubFolder) ||
+                normalizedSubFolder.StartsWith('/') ||
+                normalizedSubFolder.StartsWith('\\') ||
+                normalizedSubFolder.Contains('\\'))
+            {
+                throw new ArgumentException("Invalid upload folder.");
+            }
+
+            var segments = normalizedSubFolder.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0 || segments.Any(segment => segment == "." || segment == ".."))
+                throw new ArgumentException("Invalid upload folder.");
+
+            var safeRelativeFolder = string.Join('/', segments);
+            var wwwrootFull = Path.GetFullPath(_webRootPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var targetDir = Path.GetFullPath(Path.Combine(wwwrootFull, safeRelativeFolder));
+            if (!targetDir.StartsWith(wwwrootFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Invalid upload folder.");
+
+            Directory.CreateDirectory(targetDir);
 
             // Extension is validated by the caller and the stored name is a fresh GUID,
             // so the original file name can never escape the target folder.
-            string fileName = Guid.NewGuid().ToString() + Path.GetExtension(file.FileName);
-            string fullPath = Path.Combine(rootPath, fileName);
+            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+            string fileName = Guid.NewGuid().ToString() + extension;
+            string fullPath = Path.Combine(targetDir, fileName);
 
             using (var stream = new FileStream(fullPath, FileMode.Create))
             {
                 await file.CopyToAsync(stream);
             }
 
-            return Path.Combine(subFolder, fileName).Replace("\\", "/");
+            return Path.Combine(safeRelativeFolder, fileName).Replace("\\", "/");
         }
     }
 }
